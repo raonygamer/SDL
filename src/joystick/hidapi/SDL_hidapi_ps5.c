@@ -247,6 +247,7 @@ typedef struct
     IMUCalibrationData calibration[6];
     Uint16 firmware_version;
     Uint64 last_packet;
+    int last_trigger_feedback;
     int player_index;
     bool player_lights;
     bool enhanced_rumble;
@@ -972,6 +973,7 @@ static bool HIDAPI_DriverPS5_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joystic
 
     ctx->joystick = joystick;
     ctx->last_packet = SDL_GetTicks();
+    ctx->last_trigger_feedback = -1;
     ctx->report_sensors = false;
     ctx->report_touchpad = false;
     ctx->rumble_left = 0;
@@ -1413,6 +1415,32 @@ static void HIDAPI_DriverPS5_HandleStatePacket(SDL_Joystick *joystick, SDL_hid_d
     static const float TOUCHPAD_SCALEY = 9.34579439e-4f; // 1.0f / 1070
     bool touchpad_down;
     int touchpad_x, touchpad_y;
+
+    // Sony's full input reports carry each trigger's effect type and its motor's load
+    // status. Only positional feedback is published, as the joystick property
+    // "black.dualsense.trigger_feedback": bit 0 and 1 the left and right triggers' feedback
+    // effects, bit 2 and 3 the trigger having reached its resistance. Recoil and vibration
+    // give the same status nibble other meanings.
+    if (ctx->device->vendor_id == USB_VENDOR_SONY) {
+        const Uint8 effects = packet->rgucUnknown1[7];
+        int feedback = 0;
+        if ((effects >> 4) == 1) {
+            feedback |= 1;
+            if ((packet->rgucUnknown1[2] >> 4) == 1) {
+                feedback |= 4;
+            }
+        }
+        if ((effects & 15) == 1) {
+            feedback |= 2;
+            if ((packet->rgucUnknown1[1] >> 4) == 1) {
+                feedback |= 8;
+            }
+        }
+        if (feedback != ctx->last_trigger_feedback) {
+            SDL_SetNumberProperty(SDL_GetJoystickProperties(joystick), "black.dualsense.trigger_feedback", feedback);
+            ctx->last_trigger_feedback = feedback;
+        }
+    }
 
     if (ctx->report_touchpad) {
         touchpad_down = ((packet->ucTouchpadCounter1 & 0x80) == 0);
